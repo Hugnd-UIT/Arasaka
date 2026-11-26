@@ -33,12 +33,34 @@ class VMS:
                 "snapshots": []
             }, f, indent=2)
 
-        git_ignore_path = os.path.join(self.directory, ".gitignore")
-        if not os.path.exists(git_ignore_path):
-            with open(git_ignore_path, "w") as f:
-                f.write(".vms\n")
+        self._ensure_gitignore()
 
         print(f"Initialized version management system in {self.directory}")
+
+    def _ensure_gitignore(self):
+        """Ensure transient high-churn fuzzing/corpus directories are excluded from Git snapshots."""
+        git_ignore_path = os.path.join(self.directory, ".gitignore")
+        required_rules = [
+            ".vms",
+            ".cache/build/",
+            ".cache/coverage/",
+            ".cache/fuzzers/*/output/",
+            ".cache/fuzzers/*/minimized_corpus/",
+            "fuzzers/*/fuzzing_corpus/",
+            "fuzzers/*/logs/",
+        ]
+        existing = []
+        if os.path.exists(git_ignore_path):
+            with open(git_ignore_path, "r") as f:
+                existing = [line.strip() for line in f.readlines()]
+        missing = [rule for rule in required_rules if rule not in existing]
+        if missing:
+            mode = "a" if os.path.exists(git_ignore_path) else "w"
+            with open(git_ignore_path, mode) as f:
+                if mode == "a" and existing and existing[-1] != "":
+                    f.write("\n")
+                for rule in missing:
+                    f.write(f"{rule}\n")
 
     def delete_vms(self):
         """Delete the version management system"""
@@ -68,6 +90,8 @@ class VMS:
         # Check index file
         if not os.path.exists(INDEX_FILE):
             self.init_vms()
+        else:
+            self._ensure_gitignore()
 
         # Read index data
         with open(INDEX_FILE, "r") as f:

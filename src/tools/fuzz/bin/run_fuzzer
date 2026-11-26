@@ -894,7 +894,7 @@ def speeding_libfuzzer_by_fork(cmd: list, envs: dict, fuzz_log: str, output_dir:
     cmd.append(f"-fork={num_cores}")
     cmd.append("-keep_seed=1")
     with open(fuzz_log, "w") as f:
-        proc = subprocess.Popen(cmd, env=envs, stdout=f, stderr=subprocess.STDOUT, cwd=output_dir, bufsize=1, text=True)
+        proc = subprocess.Popen(cmd, env=envs, stdout=f, stderr=subprocess.STDOUT, cwd=output_dir, bufsize=1, text=True, start_new_session=True)
         pid = proc.pid
         try:
             plateau, _ = execution_until_coverage_saturation(proc, fuzzer_id, fuzz_log, True)
@@ -904,6 +904,7 @@ def speeding_libfuzzer_by_fork(cmd: list, envs: dict, fuzz_log: str, output_dir:
         finally:
                 kill_fuzzer_process(pid)
                 proc.wait()
+                cleanup_fuzzer_processes(fuzzer_id)
 
 def speeding_afl_by_fork(cmd: list, envs: dict, fuzz_log: str, output_dir: str, fuzzer_id: int, crash_dir: str):
     num_cores = int(os.environ.get("AFL_NUM_CORES", "8"))
@@ -916,7 +917,7 @@ def speeding_afl_by_fork(cmd: list, envs: dict, fuzz_log: str, output_dir: str, 
         # start master process
         master_f = open(fuzz_log, "w")
         log_files.append(master_f)
-        master_proc = subprocess.Popen(master_cmd, env=envs, stdout=master_f, stderr=subprocess.STDOUT, cwd=output_dir, bufsize=1, text=True)
+        master_proc = subprocess.Popen(master_cmd, env=envs, stdout=master_f, stderr=subprocess.STDOUT, cwd=output_dir, bufsize=1, text=True, start_new_session=True)
         procs.append(master_proc)
 
         # Diverse power schedules for slaves
@@ -934,7 +935,7 @@ def speeding_afl_by_fork(cmd: list, envs: dict, fuzz_log: str, output_dir: str, 
             sched = schedules[i % len(schedules)]
             extra_slave_flags = ["-L"] if i == 0 else []
             afl_cmd = cmd[:index - 2] + ["-S", f"slave{i}", "-p", sched] + extra_slave_flags + cmd[index:]
-            proc = subprocess.Popen(afl_cmd, env=slave_envs, stdout=slave_f, stderr=subprocess.STDOUT, cwd=output_dir, bufsize=1, text=True)
+            proc = subprocess.Popen(afl_cmd, env=slave_envs, stdout=slave_f, stderr=subprocess.STDOUT, cwd=output_dir, bufsize=1, text=True, start_new_session=True)
             procs.append(proc)
 
         print(f"[+] Started AFL++ cluster with 1 Master and {min_cpu_count} Slaves ({min_cpu_count + 1} cores total).")
@@ -961,6 +962,7 @@ def speeding_afl_by_fork(cmd: list, envs: dict, fuzz_log: str, output_dir: str, 
                 proc.wait()
             except Exception as e:
                 print_debug(f"[!] ERROR: Failed to force kill process {proc.pid}: {e}")
+        cleanup_fuzzer_processes(fuzzer_id)
 
         # Close all log files
         for log_f in log_files:
@@ -970,6 +972,8 @@ def speeding_afl_by_fork(cmd: list, envs: dict, fuzz_log: str, output_dir: str, 
                 pass
 
 def run_fuzzer(fuzzer_id: int):
+    # Ensure SIGTERM runs finally blocks so child fuzzer processes are never orphaned
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))
     # check fuzzer directory
     check_fuzzers(fuzzer_id)
     # check fuzzer execution
@@ -1040,7 +1044,7 @@ def run_fuzzer(fuzzer_id: int):
 
     fork = False
     with open(fuzz_log, "w") as f:
-        proc = subprocess.Popen(cmd, env=envs, stdout=f, stderr=subprocess.STDOUT, cwd=output_dir, bufsize=1, text=True)
+        proc = subprocess.Popen(cmd, env=envs, stdout=f, stderr=subprocess.STDOUT, cwd=output_dir, bufsize=1, text=True, start_new_session=True)
         print(f"[+] Fuzzer started with cmd: {cmd_str}")
         print(f"[+] Fuzzer execution message logged in the file: {fuzz_log}")
         try:
@@ -1056,6 +1060,7 @@ def run_fuzzer(fuzzer_id: int):
             except subprocess.TimeoutExpired:
                 kill_fuzzer_process(proc.pid, sig=signal.SIGKILL, include_parent=True)
                 proc.wait()
+            cleanup_fuzzer_processes(fuzzer_id)
     if fork:
         print(f"[+] Restarting fuzzer with fork mode to speed up fuzzing execution...")
         shutil.rmtree(output_dir, ignore_errors=True)
@@ -1066,6 +1071,10 @@ def run_fuzzer(fuzzer_id: int):
             speeding_libfuzzer_by_fork(cmd, envs, fuzz_log, output_dir, fuzzer_id, crash_dir)
 
 def kill_fuzzer_process(pid:int, sig=signal.SIGTERM, include_parent=True):
+    try:
+        os.killpg(pid, sig)
+    except Exception:
+        pass
     try:
         parent = psutil.Process(pid)
         children = parent.children(recursive=True) # Recursively get all child processes
@@ -1092,6 +1101,20 @@ def kill_fuzzer_process(pid:int, sig=signal.SIGTERM, include_parent=True):
         file_path = os.path.join(fork_temp_dir, "STOP")
         stop_file = Path(file_path)
         stop_file.touch()
+
+def cleanup_fuzzer_processes(fuzzer_id: int):
+    """Ensure no orphaned fuzzer/afl-fuzz workers survive after bwrap or parent exits."""
+    fuzzer_bin = os.path.abspath(ProjectUtils.get_fuzzer_binary_by_id(fuzzer_id, check_exist=False))
+    cache_dir = os.path.abspath(ProjectUtils.get_cache_fuzzer_dir(fuzzer_id))
+    for p in psutil.process_iter(["pid", "cmdline"]):
+        try:
+            if p.pid == os.getpid():
+                continue
+            cmdline = " ".join(p.info.get("cmdline") or [])
+            if fuzzer_bin in cmdline or cache_dir in cmdline:
+                p.kill()
+        except Exception:
+            pass
 
 def force_override_fuzzer_execution_state(fuzzer_id: int):
     # reset fuzzer execution state

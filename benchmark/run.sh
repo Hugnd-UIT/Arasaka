@@ -35,6 +35,8 @@ declare -A TARGET_REPOS=(
     [libsixel]=https://github.com/saitoha/libsixel.git
     [libssh]=https://git.libssh.org/projects/libssh.git
     [libuv]=https://github.com/libuv/libuv.git
+    [chiapos]=https://github.com/Chia-Network/chiapos.git
+    [libxmp]=https://github.com/libxmp/libxmp.git
 )
 
 if [[ -t 1 && -z "${NO_COLOR+x}" && "${TERM:-}" != "dumb" ]]; then

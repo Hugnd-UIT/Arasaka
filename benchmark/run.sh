@@ -37,6 +37,8 @@ declare -A TARGET_REPOS=(
     [libuv]=https://github.com/libuv/libuv.git
     [chiapos]=https://github.com/Chia-Network/chiapos.git
     [libxmp]=https://github.com/libxmp/libxmp.git
+    [libtomcrypt]=https://github.com/libtom/libtomcrypt.git
+    [nng]=https://github.com/nanomsg/nng.git
 )
 
 if [[ -t 1 && -z "${NO_COLOR+x}" && "${TERM:-}" != "dumb" ]]; then
